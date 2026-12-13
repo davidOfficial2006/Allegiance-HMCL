@@ -157,8 +157,9 @@ public final class ModpackHelper {
 
         return new ServerModpackRemoteInstallTask(repository.getDependency(), manifest, instanceId)
                 .whenComplete(Schedulers.defaultScheduler(), success, failure)
+                .thenComposeAsync(() -> LauncherHelper.prepareImportedGame(repository.getInstance(instanceId)))
                 .withStage("hmcl.modpack")
-                .withStagesHints(new Task.StagesHint("hmcl.modpack"), new Task.StagesHint("hmcl.modpack.download", List.of("hmcl.install.assets", "hmcl.install.libraries")));
+                .withStagesHints(new Task.StagesHint("hmcl.modpack"), new Task.StagesHint("hmcl.modpack.download", List.of("hmcl.install.assets", "hmcl.install.libraries")), new Task.StagesHint("launch.state.java"), new Task.StagesHint("launch.state.dependencies"));
     }
 
     public static boolean isExternalGameNameConflicts(String name) {
@@ -217,23 +218,15 @@ public final class ModpackHelper {
             }
         };
 
-        if (modpack.getManifest() instanceof MultiMCInstanceConfiguration)
-            return modpack.getInstallTask(repository.getDependency(), zipFile, instanceId, iconUrl, excludedFiles)
-                    .whenComplete(Schedulers.defaultScheduler(), success, failure)
-                    .thenComposeAsync(createMultiMCPostInstallTask(repository, (MultiMCInstanceConfiguration) modpack.getManifest(), instanceId))
-                    .withStage("hmcl.modpack")
-                    .withStagesHints(new Task.StagesHint("hmcl.modpack"), new Task.StagesHint("hmcl.modpack.download", List.of("hmcl.install.assets", "hmcl.install.libraries")));
-        else if (modpack.getManifest() instanceof McbbsModpackManifest)
-            return modpack.getInstallTask(repository.getDependency(), zipFile, instanceId, iconUrl, excludedFiles)
-                    .whenComplete(Schedulers.defaultScheduler(), success, failure)
-                    .thenComposeAsync(createMcbbsPostInstallTask(repository, (McbbsModpackManifest) modpack.getManifest(), instanceId))
-                    .withStage("hmcl.modpack")
-                    .withStagesHints(new Task.StagesHint("hmcl.modpack"), new Task.StagesHint("hmcl.modpack.download", List.of("hmcl.install.assets", "hmcl.install.libraries")));
-        else
-            return modpack.getInstallTask(repository.getDependency(), zipFile, instanceId, iconUrl, excludedFiles)
-                    .whenComplete(Schedulers.defaultScheduler(), success, failure)
-                    .withStage("hmcl.modpack")
-                    .withStagesHints(new Task.StagesHint("hmcl.modpack"), new Task.StagesHint("hmcl.modpack.download", List.of("hmcl.install.assets", "hmcl.install.libraries")));
+        Task<?> install = modpack.getInstallTask(repository.getDependency(), zipFile, instanceId, iconUrl, excludedFiles)
+                .whenComplete(Schedulers.defaultScheduler(), success, failure);
+        if (modpack.getManifest() instanceof MultiMCInstanceConfiguration multiMC)
+            install = install.thenComposeAsync(createMultiMCPostInstallTask(repository, multiMC, instanceId));
+        else if (modpack.getManifest() instanceof McbbsModpackManifest mcbbs)
+            install = install.thenComposeAsync(createMcbbsPostInstallTask(repository, mcbbs, instanceId));
+        return install.thenComposeAsync(() -> LauncherHelper.prepareImportedGame(repository.getInstance(instanceId)))
+                .withStage("hmcl.modpack")
+                .withStagesHints(new Task.StagesHint("hmcl.modpack"), new Task.StagesHint("hmcl.modpack.download", List.of("hmcl.install.assets", "hmcl.install.libraries")), new Task.StagesHint("launch.state.java"), new Task.StagesHint("launch.state.dependencies"));
     }
 
     /// Updates a server modpack with backup, repository refresh, and modpack stage hints.

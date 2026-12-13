@@ -434,6 +434,19 @@ public final class LauncherHelper {
         executor.start();
     }
 
+    /// Prepares game Java and the final launch dependencies during a successful modpack import.
+    /// Account login and server synchronization are still performed only when launching the game.
+    static Task<?> prepareImportedGame(HMCLGameInstance gameInstance) {
+        GameSettings.Effective setting = gameInstance.getEffectiveSettings();
+        GameInstanceManifest manifest = LaunchManifestNormalizer.repairForLaunch(gameInstance.getResolvedManifest());
+        return checkGameState(gameInstance, setting, manifest)
+                .thenComposeAsync(java -> {
+                    GameInstanceManifest patched = NativePatcher.patchNative(gameInstance, manifest, java, setting, new ArrayList<>());
+                    return gameInstance.getRepository().getDependency().checkGameCompletionAsync(gameInstance, patched, false)
+                            .withStage("launch.state.dependencies");
+                });
+    }
+
     private static Task<JavaRuntime> checkGameState(HMCLGameInstance gameInstance, GameSettings.Effective setting, GameInstanceManifest manifest) {
         GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(manifest, gameInstance.getVersion());
         GameVersionNumber gameVersion = gameInstance.getVersion();

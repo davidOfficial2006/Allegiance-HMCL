@@ -122,7 +122,7 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
                 if (exception.getCause() instanceof FileNotFoundException) {
                     Controllers.dialog(i18n("modpack.type.curse.not_found"), i18n("install.failed"), MessageType.ERROR, next);
                 } else {
-                    Controllers.dialog(i18n("install.success"), i18n("install.success"), MessageType.SUCCESS, next);
+                    Controllers.dialog(i18n("install.modpack.incomplete"), i18n("install.failed.downloading"), MessageType.WARNING, next);
                 }
             } else {
                 UpdateInstallerWizardProvider.alertFailureMessage(exception, next);

@@ -52,6 +52,11 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
         return DEFAULT_METADATA.isAvailable();
     }
 
+    /// Retry recoverable source failures for a newly started pack completion.
+    public static void beginCompletionAttempt() {
+        DEFAULT_METADATA.resetConnectionCooldown();
+    }
+
     /// Instance metadata policy; the standard repository shares one cache across all callers.
     private final CurseForgeMetadata metadata;
 

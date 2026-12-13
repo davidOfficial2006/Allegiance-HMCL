@@ -49,6 +49,61 @@ class CurseForgeMetadataTest {
     /// Small valid platform response.
     private static final String RESPONSE = "{\"data\":{\"id\":123}}";
 
+    /// TLS failure switches to backup; the next explicit completion retries the recovering mirror.
+    @Test void backupAndConnectionRecovery() throws Exception {
+        AtomicLong clock = new AtomicLong();
+        List<String> urls = new ArrayList<>();
+        String backup = "https://backup.example/curseforge";
+        CurseForgeMetadata policy = new CurseForgeMetadata("auto", "", backup, request -> {
+            urls.add(request.url());
+            assertFalse(request.headers().containsKey("X-API-KEY"));
+            if (request.url().startsWith(CurseForgeMetadata.MCIM) && clock.get() == 0)
+                throw new javax.net.ssl.SSLException("test handshake");
+            return RESPONSE;
+        }, clock::get);
+        policy.get("/v1/mods/1", JSON);
+        policy.get("/v1/mods/2", JSON);
+        assertEquals(List.of(CurseForgeMetadata.MCIM + "/v1/mods/1", backup + "/v1/mods/1", backup + "/v1/mods/2"), urls);
+        clock.set(1);
+        policy.resetConnectionCooldown();
+        policy.get("/v1/mods/3", JSON);
+        assertEquals(CurseForgeMetadata.MCIM + "/v1/mods/3", urls.getLast());
+    }
+
+    /// A malformed or missing individual record does not poison healthy queries.
+    @Test void badRecordDoesNotDisableSource() throws Exception {
+        AtomicLong requests = new AtomicLong();
+        CurseForgeMetadata policy = new CurseForgeMetadata("mcim", "", request -> {
+            if (requests.incrementAndGet() == 1) return "<html>invalid</html>";
+            return RESPONSE;
+        }, () -> 0);
+        assertThrows(IOException.class, () -> policy.get("/v1/mods/1", JSON));
+        assertNotNull(policy.get("/v1/mods/2", JSON));
+        assertEquals(2, requests.get());
+    }
+
+    /// A retry must not bypass a server rate limit; a mirror 404 must try the backup.
+    @Test void rateLimitAndMissingFallback() throws Exception {
+        AtomicLong requests = new AtomicLong();
+        CurseForgeMetadata policy = new CurseForgeMetadata("auto", "", "https://backup.example/curseforge", request -> {
+            if (request.url().startsWith(CurseForgeMetadata.MCIM)) {
+                requests.incrementAndGet();
+                throw new ResponseCodeException(request.url(), 429);
+            }
+            return RESPONSE;
+        }, () -> 0);
+        policy.get("/v1/mods/1", JSON);
+        policy.resetConnectionCooldown();
+        policy.get("/v1/mods/2", JSON);
+        assertEquals(1, requests.get());
+        CurseForgeMetadata miss = new CurseForgeMetadata("auto", "", "https://backup.example/curseforge", request -> {
+            if (request.url().startsWith(CurseForgeMetadata.MCIM)) throw new ResponseCodeException(request.url(), 404);
+            return RESPONSE;
+        }, () -> 0);
+        assertNotNull(miss.get("/v1/mods/1", JSON));
+        assertThrows(IllegalArgumentException.class, () -> new CurseForgeMetadata("auto", "", "http://backup.example", r -> RESPONSE, () -> 0));
+    }
+
     /// An unsigned build without a key goes straight to MCIM, with a bounded shared cache.
     @Test void noKeyUsesMirrorAndCache() throws Exception {
         List<CurseForgeMetadata.Request> requests = new ArrayList<>();

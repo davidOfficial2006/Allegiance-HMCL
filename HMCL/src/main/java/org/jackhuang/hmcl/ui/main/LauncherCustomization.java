@@ -5,7 +5,6 @@ package org.jackhuang.hmcl.ui.main;
 import com.google.gson.JsonObject;
 import com.jfoenix.controls.JFXButton;
 import javafx.beans.property.ReadOnlyObjectWrapper;
-import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.geometry.Pos;
 import javafx.beans.value.ObservableBooleanValue;
 import javafx.beans.value.ObservableValue;
@@ -18,33 +17,23 @@ import javafx.scene.control.Label;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
-import javafx.scene.text.Font;
 import org.jackhuang.hmcl.Metadata;
-import org.jackhuang.hmcl.setting.BackgroundType;
-import org.jackhuang.hmcl.setting.FontManager;
-import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.sync.LauncherConfigClient;
 import org.jackhuang.hmcl.util.i18n.I18n;
-import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.theme.Themes;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
-import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
-import org.jackhuang.hmcl.ui.construct.PromptDialogPane;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.KeyFactory;
-import java.security.spec.X509EncodedKeySpec;
-import java.util.Base64;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// Applies signed presentation data; player preferences are changed only by an explicit restore action.
+/// Applies signed presentation data without changing saved player preferences.
 @NotNullByDefault
 public final class LauncherCustomization {
     /// Active verified document, containing only allowlisted fields.
@@ -52,16 +41,12 @@ public final class LauncherCustomization {
     /// Verified, decoded server wallpaper, applied without writing personal appearance preferences.
     private static final ReadOnlyObjectWrapper<@Nullable Image> NETWORK_BACKGROUND = new ReadOnlyObjectWrapper<>();
 
-    /// Human-readable local status without account information or private signing keys.
-    private static final ReadOnlyStringWrapper STATUS = new ReadOnlyStringWrapper("等待连接服务器配置");
     /// Delivery-local key, automatically pinned after the first HTTPS connection validates a publication.
     private static final Path KEY_FILE = Metadata.CURRENT_DIRECTORY.resolve("launcher-config-public-key.txt");
     /// Verified envelope and resource cache, never a game directory.
     private static final Path CACHE = Metadata.HMCL_LOCAL_HOME.resolve("launcher-customization");
     /// Prevents duplicate background fetches from multiple home-page instances.
     private static boolean started;
-    /// Prevents overlapping background refreshes and manual rebinding during a fetch.
-    private static final javafx.beans.property.ReadOnlyBooleanWrapper FETCHING = new javafx.beans.property.ReadOnlyBooleanWrapper();
 
     /// Utility class.
     private LauncherCustomization() { }
@@ -76,25 +61,19 @@ public final class LauncherCustomization {
 
     /// Reads verified cache immediately, then fetches in the background without delaying game launch.
     private static void start() {
-        if (started || FETCHING.get()) return;
+        if (started) return;
         started = true;
-        FETCHING.set(true);
         Task.runAsync(() -> {
-            try {
             LauncherConfigClient client;
             boolean firstBinding = !Files.exists(KEY_FILE) && System.getProperty("hmcl.launcher.config.publicKey", "").isBlank();
             try { client = client(); }
             catch (IOException e) {
                 LOG.warning("[Launcher configuration] 首次连接或绑定失败：" + e.getMessage());
-                FXUtils.runInFX(() -> STATUS.set("配置未更新：" + e.getMessage()));
                 return;
             }
             try {
                 JsonObject cached = client.cached();
-                FXUtils.runInFX(() -> {
-                    DOCUMENT.set(cached);
-                    STATUS.set("已验证：启动器配置第 " + cached.get("revision").getAsLong() + " 版");
-                });
+                FXUtils.runInFX(() -> DOCUMENT.set(cached));
                 @Nullable Image wallpaper = loadWallpaper(client, cached, firstBinding);
                 FXUtils.runInFX(() -> NETWORK_BACKGROUND.set(wallpaper));
                 if (firstBinding) {
@@ -105,14 +84,12 @@ public final class LauncherCustomization {
             try {
                 JsonObject document = client.refresh();
                 LOG.info("[Launcher configuration] 已应用配置第 " + document.get("revision").getAsLong() + " 版");
-                FXUtils.runInFX(() -> { DOCUMENT.set(document); STATUS.set("已验证：启动器配置第 " + document.get("revision").getAsLong() + " 版"); });
+                FXUtils.runInFX(() -> DOCUMENT.set(document));
                 @Nullable Image wallpaper = loadWallpaper(client, document, true);
                 FXUtils.runInFX(() -> NETWORK_BACKGROUND.set(wallpaper));
             } catch (IOException e) {
                 LOG.warning("[Launcher configuration] " + e.getMessage());
-                FXUtils.runInFX(() -> STATUS.set("配置未更新，保留现有设置：" + e.getMessage()));
             }
-            } finally { FXUtils.runInFX(() -> FETCHING.set(false)); }
         }).start();
     }
 
@@ -200,9 +177,11 @@ public final class LauncherCustomization {
         if (!config.has("network_background") || config.get("network_background").isJsonNull()) return null;
         try {
             byte[] bytes = client.wallpaper(config.getAsJsonObject("network_background"), allowDownload);
-            Image image = new Image(new java.io.ByteArrayInputStream(bytes));
+            Image image = FXUtils.loadImage(new java.io.ByteArrayInputStream(bytes),
+                    "wallpaper." + config.getAsJsonObject("network_background").get("extension").getAsString());
             if (!image.isError()) return image;
-        } catch (IOException | RuntimeException e) {
+            LOG.warning("[Launcher configuration] 网络背景解码失败");
+        } catch (Exception e) {
             LOG.warning("[Launcher configuration] 网络背景无法加载：" + e.getMessage());
         }
         return null;
@@ -281,74 +260,4 @@ public final class LauncherCustomization {
         button.getProperties().put("game-selected", selected);
         render.run();
     }
-
-    /// Adds the player-controlled restore action and explicit trust-binding entry point.
-    static Node controls() {
-        Label status = new Label();
-        status.setWrapText(true);
-        status.textProperty().bind(STATUS.getReadOnlyProperty());
-        JFXButton refresh = new JFXButton("检查服务器配置");
-        refresh.disableProperty().bind(FETCHING);
-        refresh.setOnAction(e -> { started = false; start(); });
-        JFXButton restore = new JFXButton("恢复服务器推荐设置");
-        restore.disableProperty().bind(FETCHING);
-        restore.setOnAction(e -> Controllers.confirm("将替换启动器字体、背景和默认游戏内存。实例自己的内存覆盖值仍保留。没有推荐字体或背景时保留现状。是否继续？", "恢复服务器推荐设置", MessageType.WARNING,
-                LauncherCustomization::restore, () -> { }));
-        JFXButton bind = new JFXButton("高级：手动重绑公钥");
-        bind.disableProperty().bind(FETCHING);
-        bind.setOnAction(e -> {
-            var question = new PromptDialogPane.Builder.StringQuestion("从你自己的后台“启动器设置”页复制公钥。不要粘贴管理密钥；仅信任管理者提供的公钥。", "");
-            Controllers.prompt(new PromptDialogPane.Builder("绑定后台签名公钥", (answers, handler) -> {
-                try {
-                    String key = java.util.Objects.requireNonNull(question.getValue()).strip();
-                    if (key.length() > 256) throw new IOException("公钥过长");
-                    KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(key)));
-                    Files.writeString(KEY_FILE, key + "\n");
-                    DOCUMENT.set(null);
-                    started = false;
-                    start();
-                    handler.resolve();
-                } catch (Exception error) { handler.reject("公钥无效或无法写入交付目录"); }
-            }).addQuestion(question));
-        });
-        return new VBox(10, new Label("服务器推荐设置（自动连接后台）"), status, refresh, restore, bind);
-    }
-
-    /// Downloads and validates resources before committing player-selected settings on the JavaFX thread.
-    private static void restore() {
-        @Nullable JsonObject document = DOCUMENT.get();
-        if (document == null) { Controllers.dialog("当前没有通过签名验证的后台配置。请先绑定公钥并发布配置。", "无法恢复推荐设置", MessageType.INFO); return; }
-        JsonObject config = document.getAsJsonObject("config");
-        Task.supplyAsync(() -> {
-            LauncherConfigClient client = client();
-            @Nullable Path font = config.get("font").isJsonNull() ? null : client.asset(config.getAsJsonObject("font"), "font");
-            @Nullable Path background = config.get("background").isJsonNull() ? null : client.asset(config.getAsJsonObject("background"), "background");
-            return new Resources(font, background);
-        }).whenComplete(Schedulers.javafx(), (@Nullable Resources resources, @Nullable Exception error) -> {
-            if (error != null || resources == null) { Controllers.dialog("素材下载或校验失败，保留原设置。", "恢复失败", MessageType.ERROR); return; }
-            @Nullable Font loaded = resources.font() == null ? null : Font.loadFont(resources.font().toUri().toString(), FontManager.DEFAULT_FONT_SIZE);
-            if (resources.font() != null && loaded == null) { Controllers.dialog("字体无法加载，保留原设置。", "恢复失败", MessageType.ERROR); return; }
-            if (loaded != null) {
-                try { Files.copy(CACHE.resolve("config.json"), CACHE.resolve("selected-font-config.json"), java.nio.file.StandardCopyOption.REPLACE_EXISTING); }
-                catch (IOException e) {
-                    Controllers.dialog("无法保存已验证的字体记录，保留原设置。", "恢复失败", MessageType.ERROR);
-                    return;
-                }
-                FontManager.setFontFamily(loaded.getFamily());
-            }
-            if (resources.background() != null) {
-                SettingsManager.settings().customBackgroundImagePathProperty().set(resources.background().toString());
-                SettingsManager.settings().backgroundTypeProperty().set(BackgroundType.CUSTOM);
-                SettingsManager.settings().getThemeAppearanceOverrides().add("background");
-            }
-            var preset = SettingsManager.getDefaultGameSettingsPresetOrCreate();
-            int memory = config.get("memory_mb").getAsInt();
-            preset.autoMemoryProperty().setValue(memory == 0);
-            if (memory > 0) preset.maxMemoryProperty().setValue(memory);
-            Controllers.dialog("已应用服务器推荐设置。实例自己的内存覆盖值保留；可随时在设置中重新选择。", "恢复完成", MessageType.SUCCESS);
-        }).start();
-    }
-
-    /// Resources already verified by size, digest and passive file type.
-    private record Resources(@Nullable Path font, @Nullable Path background) { }
 }

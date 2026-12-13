@@ -125,16 +125,19 @@ public final class CurseCompletionTask extends Task<Void> {
         if (manifest == null)
             return;
 
+        CurseForgeRemoteAddonRepository.beginCompletionAttempt();
         Path root = instance.getInstanceRoot();
 
-        // Because in China, Curse is too difficult to visit,
-        // if failed, ignore it and retry next time.
+        boolean websiteOnly = Boolean.getBoolean("hmcl.curseforge.website-only");
+        boolean websiteFallback = websiteOnly || "auto".equals(System.getProperty("hmcl.curseforge.source", "auto"));
         CurseManifest newManifest = manifest.setFiles(
                 manifest.files().parallelStream()
                         .map(file -> {
                             updateProgress(finished.incrementAndGet(), manifest.files().size());
+                            if (excludedFiles != null && excludedFiles.contains(file.key())) return file;
                             if (StringUtils.isBlank(file.fileName()) || file.url() == null) {
                                 try {
+                                    if (websiteOnly) return CurseForgeWebsiteDownload.resolve(file);
                                     RemoteAddon.File remoteFile = CurseForgeRemoteAddonRepository.getInstance().getAddonFile(Integer.toString(file.projectID()), Integer.toString(file.fileID()));
                                     return file
                                             .withFileName(remoteFile.filename())
@@ -145,6 +148,13 @@ public final class CurseCompletionTask extends Task<Void> {
                                     notFound.set(true);
                                     return file;
                                 } catch (IOException | JsonParseException e) {
+                                    if (websiteFallback && !websiteOnly) {
+                                        try {
+                                            return CurseForgeWebsiteDownload.resolve(file);
+                                        } catch (IOException websiteError) {
+                                            e.addSuppressed(websiteError);
+                                        }
+                                    }
                                     LOG.warning("Unable to fetch the file name projectID=" + file.projectID() + ", fileID=" + file.fileID(), e);
                                     allNameKnown.set(false);
                                     return file;
@@ -171,18 +181,27 @@ public final class CurseCompletionTask extends Task<Void> {
                 .filter(f -> excludedFiles == null || !excludedFiles.contains(f.key()))
                 .flatMap(f -> {
                     try {
-                        Path path = guessFilePath(f, dependency.getDownloadProvider(), resourcePacksRoot, shaderPacksRoot);
+                        if (CurseForgeWebsiteDownload.url(f).equals(f.url()))
+                            return websiteTask(f, versionRoot);
+                        Path path;
+                        try {
+                            path = guessFilePath(f, dependency.getDownloadProvider(), resourcePacksRoot, shaderPacksRoot);
+                        } catch (IOException e) {
+                            if (!websiteFallback) throw e;
+                            return websiteTask(CurseForgeWebsiteDownload.resolve(f), versionRoot);
+                        }
                         if (path == null) {
                             return Stream.empty();
                         }
 
-                        var task = new FileDownloadTask(f.url(), path, f.getIntegrityCheck());
+                        var task = new FileDownloadTask(dependency.getDownloadProvider().getDownloadCandidates(f.url()), path, f.getIntegrityCheck());
                         task.setCacheRepository(dependency.getCacheRepository());
                         task.setCaching(true);
                         return Stream.<Task<?>>of(task.withCounter("hmcl.modpack.download"));
                     } catch (IOException e) {
                         LOG.warning("Could not query api.curseforge.com for mod: " + f.projectID() + ", " + f.fileID(), e);
-                        return Stream.empty(); // Ignore this file.
+                        allNameKnown.set(false);
+                        return Stream.empty();
                     } finally {
                         updateProgress(finished.incrementAndGet(), newManifest.files().size());
                     }
@@ -193,6 +212,14 @@ public final class CurseCompletionTask extends Task<Void> {
             getProperties().put("total", dependencies.size());
             notifyPropertiesChanged();
         }
+    }
+
+    /// Schedules a public website download only if the exact filename is not already installed.
+    private Stream<Task<?>> websiteTask(CurseManifestFile file, Path root) {
+        String name = Objects.requireNonNull(file.fileName());
+        if (modManager.hasSimpleMod(name) || Files.isRegularFile(root.resolve("resourcepacks").resolve(name))
+                || Files.isRegularFile(root.resolve("shaderpacks").resolve(name))) return Stream.empty();
+        return Stream.of(Task.runAsync(name, () -> CurseForgeWebsiteDownload.download(file, root)).withCounter("hmcl.modpack.download"));
     }
 
     /// Returns the destination for a missing CurseForge file based on its project class.
